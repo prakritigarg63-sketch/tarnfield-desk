@@ -11,8 +11,9 @@ function save(next){
  localStorage.setItem(key,JSON.stringify(next))
  queue=next
 }
-function process(docs,old,by=actor()){
- const analysis=prepare(docs)
+let pending
+function process(docs,old,by=actor(),ai){
+ const analysis=prepare(docs,ai)
  return {id:old?.id||'TF-'+(2841+queue.length),docs,analysis,events:[...(old?.events||[]),{at:now(),by,type:old?'Reprocessed':'Received',docs,analysis}]}
 }
 async function seed(){
@@ -48,7 +49,7 @@ function render(){
  return `<div class=fact><span>${k==='Incurred'?'Incurred losses':k}</span><b>${s&&['Declared value','GL limit','Incurred'].includes(k)&&isFinite(n)?money(n):esc(field(r,k))}</b>${s?source(s):'Missing'}</div>`
  }).join('')
  const rec=d?d.action:a.rec
- const summary=`<section class="rec ${rec}"><div class=row><b>${i(d?'circle-check':'sparkles')} ${d?'Human decision':'Agent recommendation'}</b>${btn('trace','View analysis '+i('arrow-up-right'))}</div><h2>${rec==='Hold'?'Request missing information':rec}</h2>${d?esc(d.reason)+' · '+esc(d.by):[...a.issues,...a.hits.map(h=>h[0]+' · '+h[1])].map(esc).join('<br>')}${!d&&a.draft?btn('draft','Review broker draft','outline'):''}</section>
+ const summary=`<section class="rec ${rec}"><div class=row><b>${i(d?'circle-check':'sparkles')} ${d?'Human decision':'Agent recommendation'+(a.ai?' · LLM reviewed':'')}</b>${btn('trace','View analysis '+i('arrow-up-right'))}</div><h2>${rec==='Hold'?'Request missing information':rec}</h2>${d?esc(d.reason)+' · '+esc(d.by):[...a.issues,...a.hits.map(h=>h[0]+' · '+h[1])].map(esc).join('<br>')}${!d&&a.draft?btn('draft','Review broker draft','outline'):''}</section>
  <section><h3>Submission details</h3>${facts}</section>
  <section><h3>Locations & values</h3>${a.sites.map(s=>`<div class=fact><span>${esc(s.address)}</span><b>${money(s.amount)}</b>${source(s)}</div>`).join('')}</section>`
  $('article').innerHTML=`<div class=scroll><div class=heading><div class=row><div class=meta>${r.id} &nbsp; / &nbsp; NEW BUSINESS</div>${badge(r)}</div><h1>${esc(field(r,'Insured'))}</h1><div class=muted>${esc(field(r,'Broker'))} &nbsp; · &nbsp; Received ${new Date(r.events[0].at).toLocaleString()}</div></div>
@@ -67,6 +68,24 @@ function update(r,e){
  next[selected]={...r,events:[...r.events,{at:now(),by:actor(),...e}]}
  save(next);modal.close();tab=2;render()
 }
+function evidence(ai,docs,edit){
+ return ai.proposals.map((f,j)=>`<div class=proof><b>${esc(f.key)}</b> · ${esc(f.method)}<br>
+ ${edit?`<input id="fact${j}" value="${esc(f.value)}" placeholder="Leave blank if unknown">`:'Reviewed value · '+esc(f.confirmed||'Missing')+'<br>'}
+ <small>${esc(docs[f.d].name)} · p. ${f.p+1}</small><br>${esc(f.text)}
+ ${f.alternatives.length?'<p>Also check '+esc(f.alternatives.join(' / '))+'</p>':''}
+ <details><summary>Model answer</summary>${esc(f.answer)}</details></div>`).join('')+
+ ai.schedules.map(s=>`<p><b>${esc(s.label)}</b><br>${esc(s.columns.join(' · '))}<br>${s.rows.map(t=>esc('Row '+t.row+' · '+t.address+' · '+t.value)).join('<br>')}</p>`).join('')+
+ ai.warnings.map(w=>'<p>'+esc(w)+'</p>').join('')+
+ ai.trace.filter(t=>t.agent==='Loss review agent').map(t=>'<p><b>Loss review · verify model answer</b><br>'+(t.supported?esc(t.answer):'Unsupported answer withheld. Inspect the source.')+'<br>Source · '+esc(t.text)+'</p>').join('')+
+ '<details><summary>All model calls ('+ai.trace.length+')</summary><pre>'+esc(JSON.stringify(ai.trace,null,2))+'</pre></details>'+
+ '<details><summary>Full source text</summary><pre>'+esc(docs.map(d=>d.name+'\n'+d.pages.join('\n')).join('\n'))+'</pre></details>'
+}
+function commit(docs,mode,ai){
+ const next=queue.slice()
+ if(mode==='add'){next.unshift(process(docs,null,actor(),ai));save(next);selected=0}
+ else{next[selected]=process(docs,queue[selected],actor(),ai);save(next)}
+ filter='All';query='';tab=0;modal.close();render()
+}
 document.onclick=async e=>{
  const b=e.target.closest('button')
  if(!b)return
@@ -80,19 +99,40 @@ document.onclick=async e=>{
  case 'guide':show('Appetite guide · v1.0','Fictional combined Property + GL program. Missing or inconsistent inputs take priority, then decline, referral and quote in that order.'+guide.map(([id,t,v])=>`<p><b>${id} · ${v}</b><br>${t}</p>`).join('')+'Standard operations include '+classes.join(', ')+'.');break
  case 'source':show(esc(r.docs[x].name),r.docs[x].pages.map((p,j)=>`<p>Page ${j+1} ${j===+y?'• Selected source':''}</p><pre>${esc(p)}</pre>`).join(''));break
  case 'event':show('Saved evidence','<pre>'+esc(JSON.stringify(r.events[x],null,2))+'</pre>');break
- case 'trace':show('Agent analysis',a.steps.map(s=>'<p>'+esc(s)+'</p>').join('')+a.hits.map(h=>esc(h.join(' · '))).join('<br>')+'<p>Rule-based analysis only. An underwriter owns the decision.</p>'+btn('guide','Review appetite guide','outline'));break
+ case 'trace':show('Agent analysis',a.steps.map(s=>'<p>'+esc(s)+'</p>').join('')+a.hits.map(h=>esc(h.join(' · '))).join('<br>')+(a.ai?'<h3>Local model evidence</h3>'+evidence(a.ai,r.docs,false):'<p>Structured intake · no language model used.</p>')+'<p>Appetite rules are deterministic. An underwriter owns the decision.</p>'+btn('guide','Review appetite guide','outline'));break
  case 'add':case 'replace':
- show(cmd==='add'?'New submission':'Update submission',`<p>Synthetic data only. Records stay in this browser. Upload text PDFs, TXT or CSV. ${cmd==='replace'?'Matching filenames replace prior files. Other files are added.':''}</p><p>Use one Label: value per line for Insured, Operations, State, Coverage (Property + GL), Effective (YYYY-MM-DD), Declared value, GL limit, Broker, Period (2024-2026), Incurred. Include an Address,Value CSV.</p><a href="samples/0-Application.pdf" download>Example application</a> · <a href="samples/0-Locations.csv" download>Schedule</a> ${cmd==='replace'&&field(r,'Insured')==='Beacon Print Works'?'<p><a href="samples/Beacon-losses.txt" download>Download Beacon’s missing loss report</a></p>':''}<p><input type=file multiple accept=".pdf,.txt,.csv"></p>${btn('run:'+cmd,'Run intake','primary')}`);break
- case 'run':{
- const files=[...$('dialog input').files]
+ show(cmd==='add'?'New submission':'Update submission',`<p>Synthetic data only. Records stay in this browser. Use readable PDFs, Excel (.xlsx), TXT or CSV. ${cmd==='replace'?'Matching filenames replace prior files. Other files are added.':''}</p>
+ ${cmd==='add'?`<section class="rec"><b>Try the local LLM agents</b><p>Read a narrative broker letter and a two-tab property schedule. First run downloads about 90 MB.</p>${btn('example','Analyze sample packet','primary')}<p><a href="samples/Broker-letter.pdf" download>Letter PDF</a> · <a href="samples/Warehouse-values.xlsx" download>Excel workbook</a></p></section>`:''}
+ ${cmd==='replace'&&field(r,'Insured')==='Beacon Print Works'?'<p><a href="samples/Beacon-losses.txt" download>Download Beacon’s missing loss report</a></p>':''}
+ <p><input type=file multiple accept=".pdf,.txt,.csv,.xlsx"></p>
+ <p>PDF and Excel uploads run the local model. Labeled TXT and CSV use structured intake.</p>${btn('run:'+cmd,'Run intake','primary')}`);break
+ case 'example':case 'run':{
+ const mode=cmd==='example'?'add':x
+ const files=cmd==='example'?await Promise.all(['Broker-letter.pdf','Warehouse-values.xlsx'].map(async name=>{
+  const res=await fetch('samples/'+name)
+  if(!res.ok)throw Error('Sample unavailable')
+  return new File([await res.blob()],name)
+ })):[...$('dialog input').files]
  if(!files.length)throw Error('Select files first.')
- b.disabled=true;b.textContent='Reading…'
- const docs=await Promise.all(files.map(read))
- if(!modal.open||!b.isConnected)return
- const next=queue.slice()
- if(x==='add'){next.unshift(process(docs));save(next);selected=0}
- else{next[selected]=process([...r.docs.filter(f=>!docs.some(g=>g.name===f.name)),...docs],r);save(next)}
- filter='All';query='';tab=0;modal.close();render();break}
+ const progress=msg=>{if(!modal.open||!b.isConnected)throw Error('Intake cancelled');b.textContent=msg}
+ modal.querySelectorAll('button:not([data-a=close])').forEach(el=>el.disabled=true)
+ progress('Reading…')
+ const fresh=await Promise.all(files.map(read))
+ const docs=mode==='add'?fresh:[...r.docs.filter(f=>!fresh.some(g=>g.name===f.name)),...fresh]
+ progress('Checking evidence…')
+ if(fresh.some(f=>/\.(pdf|xlsx)$/i.test(f.name))||mode==='replace'&&a.ai){
+  const ai=await (await import('./inference.js')).investigate(docs,progress)
+  progress('Preparing review…')
+  pending={docs,ai,mode}
+  show('Review extracted evidence','<p>FLAN-T5 Small · '+ai.trace.length+' local calls. Verify each value against its source. Clear unsupported guesses. Missing fields stay on hold.</p>'+evidence(ai,docs,true)+'<p>'+btn('accept','Confirm evidence & run rules','primary')+'</p>')
+  modal.scrollTop=0
+ }else commit(docs,mode)
+ break}
+ case 'accept':{
+ const {docs,ai,mode}=pending
+ ai.proposals.forEach((f,j)=>f.confirmed=$('#fact'+j).value.trim())
+ ai.by=actor();ai.at=now()
+ commit(docs,mode,ai);pending=null;break}
  case 'draft':show('Broker follow-up','<p>Demo outbox only. No email will be sent.</p><textarea>'+esc(a.draft)+'</textarea>'+btn('outbox','Save to demo outbox','primary'));break
  case 'outbox':case 'handoff':{
  const body=cmd==='outbox'?$('textarea').value.trim():''
@@ -110,7 +150,7 @@ document.onclick=async e=>{
  link.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}))
  link.download=r.id+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);break}
  }
- }catch(error){alert(error.message);b.disabled=false;b.textContent=cmd==='run'?'Retry':b.textContent}
+ }catch(error){if(error.message==='Intake cancelled')return;alert(error.message);modal.querySelectorAll('button').forEach(el=>el.disabled=false);if(['example','run'].includes(cmd))b.textContent='Retry intake'}
 }
 if(!queue.length)await seed()
 render()
